@@ -43,6 +43,24 @@ header{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px 8p
 .crumbs::-webkit-scrollbar{display:none}
 .crumbs a{color:var(--muted);text-decoration:none}
 .crumbs a:active{color:var(--accent)}
+/* 1.3: Merkdaten (letzte Ablage mit Mail, letzter Eintrag Finanzblick) */
+.top.mitmerk{flex-wrap:wrap}
+.merk{order:3;flex:1 1 100%;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:2px 0 8px}
+.mfeld{min-width:0}
+.mlbl{display:block;font-size:11.5px;font-weight:600;color:var(--muted);margin:0 0 3px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mzeile{display:flex;gap:4px}
+.mdatum{position:relative;flex:1;min-width:0;height:38px;border:1px solid var(--line);background:var(--panel);color:var(--text);
+  border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:15.5px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+.mdatum.leer{color:var(--muted)}
+.mdatum:focus-within{border-color:var(--accent)}
+/* Das echte Datumsfeld liegt unsichtbar darüber: Tippen öffnet die Datumsauswahl des iPhones */
+.mdatum input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;border:0;padding:0;font-size:16px;-webkit-appearance:none;appearance:none;cursor:pointer}
+.heute{flex:0 0 auto;height:38px;border:1px solid var(--accent);border-radius:9px;background:transparent;color:var(--accent);
+  font-size:14px;font-weight:600;padding:0 9px;cursor:pointer}
+.heute:active{background:var(--accent);color:#fff}
+.mhinweis{grid-column:1/3;font-size:11.5px;color:var(--muted);margin:-2px 2px 0}
+@media (min-width:720px){ .merk{order:0;flex:0 1 auto;width:auto;margin:0 4px;grid-template-columns:auto auto;gap:14px}
+  .mdatum{width:118px;flex:0 0 118px} }
 .search{display:flex;gap:6px}
 .search input{flex:1;min-width:0;border:1px solid var(--line);background:var(--panel);color:var(--text);
   border-radius:10px;padding:9px 12px;font-size:16px;outline:none;-webkit-appearance:none}
@@ -122,7 +140,7 @@ main{padding:10px 12px 40px}
 <script>
 "use strict";
 /* ===================== Einstellungen ===================== */
-const VERSION = "1.2";
+const VERSION = "1.3";
 // App-Key der Dropbox-App „Ablage“ (dropbox.com/developers → App → Settings → App key). Der Key ist nicht geheim.
 const APP_KEY = "mzxmygsbe6ixqm1";
 const SOFTWARE_DIR = "/090_software/software/Ablage-Automatik";
@@ -233,16 +251,19 @@ async function abmelden(){
 }
 
 /* ===================== Dropbox-Zugriff (nur lesend) ===================== */
-async function dbx(endpoint, body, inhalt){
+async function dbx(endpoint, body, inhalt, daten){
   for (let versuch = 0; versuch < 2; versuch++) {
     const token = await zugang(versuch > 0);
     const opts = {method:"POST", headers:{Authorization:"Bearer " + token}};
     if (inhalt) opts.headers["Dropbox-API-Arg"] = headerJson(body);
+    if (daten != null) { opts.headers["Content-Type"] = "application/octet-stream"; opts.body = daten; }
     else { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
     const host = inhalt ? "https://content.dropboxapi.com/2/" : "https://api.dropboxapi.com/2/";
     let r;
     try { r = await fetch(host + endpoint, opts); }
     catch(e) { throw new Error("Keine Verbindung zu Dropbox. Bitte Internetverbindung prüfen."); }
+    if (r.status === 401) { const txt = await r.clone().text().catch(()=> "");   // 1.3: fehlendes Recht ist keine Abmeldung
+      if (/missing_scope/.test(txt)) { const err = new Error("Der Dropbox-App fehlt das Recht dafür."); err.fehlendesRecht = true; throw err; } }
     if (r.status === 401 && versuch === 0) continue;
     if (r.status === 401) { lsSet(TOKEN_KEY, null); throw new AnmeldungNoetig(); }
     if (r.status === 429) throw new Error("Dropbox bremst gerade (zu viele Anfragen). Bitte kurz warten.");
@@ -250,7 +271,7 @@ async function dbx(endpoint, body, inhalt){
       try { msg = JSON.parse(txt).error_summary || txt; } catch(e) {}
       const err = new Error(/not_found/.test(msg) ? "Nicht gefunden: " + (body.path || "") : ("Dropbox-Fehler " + r.status + ": " + msg));
       err.notFound = /not_found/.test(msg); throw err; }
-    return inhalt ? r.blob() : r.json();
+    return inhalt && daten == null ? r.blob() : r.json();
   }
 }
 const cache = new Map();
@@ -366,6 +387,89 @@ function imRegal(pathLower){
   return einstellungen.ablagenKlein.includes(top);
 }
 
+/* ===================== 1.3: Merkdaten (von Hand eingetragen, gemeinsam über die Dropbox) ===================== */
+// Gespeichert sofort auf dem Gerät (localStorage) und in Ablage-Merkdaten.json im Dropbox-Softwareordner,
+// damit iPhone, iPad und Mac dieselben Daten sehen. Pro Feld gewinnt die zuletzt geänderte Angabe.
+const MERK_DATEI = SOFTWARE_DIR + "/Ablage-Merkdaten.json", MERK_KEY = "ablage.merkdaten";
+const MERK_FELDER = [["mail", "Letzte Ablage mit Mail"], ["finanzblick", "Letzter Eintrag Finanzblick"]];
+let merk = (() => { try { return JSON.parse(lsGet(MERK_KEY) || "{}") || {}; } catch(e) { return {}; } })();
+let merkGeladen = false, merkHinweis = "";
+const merkGueltig = v => v && typeof v.datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.datum);
+function heuteIso(){ const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function merkText(k){ if (!merkGueltig(merk[k]) || !merk[k].datum) return "–";
+  const [j, m, t] = merk[k].datum.split("-"); return t + "." + m + "." + j; }
+function merkHtml(){
+  return `<div class="merk" id="merk">` + MERK_FELDER.map(([k, lbl]) => `<div class="mfeld">
+      <label class="mlbl" for="merk_${k}">${esc(lbl)}</label>
+      <div class="mzeile"><div class="mdatum" id="merkt_${k}"><span>${esc(merkText(k))}</span><input type="date" id="merk_${k}" data-k="${k}" value="${esc(merkGueltig(merk[k]) ? merk[k].datum : "")}" aria-label="${esc(lbl)}"></div>
+      <button type="button" class="heute" data-k="${k}" aria-label="${esc(lbl)}: heute">Heute</button></div></div>`).join("") +
+    `<div class="mhinweis${merkHinweis ? "" : " hidden"}" id="merkhinweis">${esc(merkHinweis)}</div></div>`;
+}
+function merkAnzeigen(){
+  MERK_FELDER.forEach(([k]) => { const el = document.getElementById("merk_" + k);
+    if (el && document.activeElement !== el) el.value = merkGueltig(merk[k]) ? merk[k].datum : "";
+    const t = document.getElementById("merkt_" + k);
+    if (t) { t.querySelector("span").textContent = merkText(k); t.classList.toggle("leer", merkText(k) === "–"); } });
+  const h = document.getElementById("merkhinweis");
+  if (h) { h.textContent = merkHinweis; h.classList.toggle("hidden", !merkHinweis); }
+}
+function verdrahteMerk(){
+  if (!$("#merk")) return;
+  $("#merk").querySelectorAll("input[type=date]").forEach(el => {
+    el.onchange = () => merkSetzen(el.dataset.k, el.value);
+    el.onclick = () => { try { if (el.showPicker) el.showPicker(); } catch(e) {} };   // Computer: Kalender auch ohne Klick aufs Symbol
+  });
+  merkAnzeigen();
+  $("#merk").querySelectorAll(".heute").forEach(b => b.onclick = () => merkSetzen(b.dataset.k, heuteIso()));
+}
+function merkSetzen(k, datum){
+  if (datum && !/^\d{4}-\d{2}-\d{2}$/.test(datum)) return;
+  merk[k] = {datum: datum || "", geaendert: new Date().toISOString()};
+  lsSet(MERK_KEY, JSON.stringify(merk));
+  merkAnzeigen();
+  merkSpeichern();
+}
+function merkZusammen(fremd){
+  let neuer = false;
+  MERK_FELDER.forEach(([k]) => { const a = merk[k], b = fremd && fremd[k];
+    if (!b || typeof b.datum !== "string") return;
+    if (!a || String(b.geaendert || "") > String(a.geaendert || "")) merk[k] = {datum: b.datum, geaendert: b.geaendert || ""};
+    else if (String(a.geaendert || "") > String(b.geaendert || "")) neuer = true; });
+  MERK_FELDER.forEach(([k]) => { if (merk[k] && !(fremd && fremd[k])) neuer = true; });
+  lsSet(MERK_KEY, JSON.stringify(merk));
+  return neuer;   // true: hier gibt es Änderungen, die in der Dropbox noch fehlen
+}
+async function merkLesen(){
+  try { return JSON.parse(await (await dateiLaden(MERK_DATEI)).text()); }
+  catch(e) { if (e.notFound) return {}; throw e; }
+}
+async function merkVonDropbox(){
+  if (DEMO || merkGeladen) return;
+  merkGeladen = true;
+  try { if (merkZusammen(await merkLesen())) await merkSpeichern(true); else merkAnzeigen(); }
+  catch(e) { if (!(e instanceof AnmeldungNoetig)) console.warn("Merkdaten nicht lesbar", e); merkGeladen = false; }
+}
+let merkSchreiben = Promise.resolve();
+function merkSpeichern(schonGelesen){
+  if (DEMO) return Promise.resolve();
+  merkSchreiben = merkSchreiben.then(async () => {
+    try {
+      if (!schonGelesen) merkZusammen(await merkLesen());   // Änderungen anderer Geräte nicht überschreiben
+      const inhalt = JSON.stringify({hinweis: "Von Ablage Web gepflegt: Datum der letzten Ablage mit Mail und des letzten Eintrags in Finanzblick.",
+        mail: merk.mail || null, finanzblick: merk.finanzblick || null}, null, 2);
+      await dbx("files/upload", {path: MERK_DATEI, mode: "overwrite", mute: true}, true, new Blob([inhalt], {type: "application/octet-stream"}));
+      merkHinweis = "";
+    } catch(e) {
+      if (e instanceof AnmeldungNoetig) { merkHinweis = "Nur auf diesem Gerät gespeichert. Bitte neu bei Dropbox anmelden."; }
+      else if (e.fehlendesRecht) merkHinweis = "Nur auf diesem Gerät gespeichert: Die Dropbox-App „Ablage“ darf noch nicht schreiben.";
+      else merkHinweis = "Nur auf diesem Gerät gespeichert (Dropbox nicht erreichbar).";
+      console.warn("Merkdaten nicht gespeichert", e);
+    }
+    merkAnzeigen();
+  });
+  return merkSchreiben;
+}
+
 /* ===================== Darstellung ===================== */
 const app = $("#app");
 let sortierung = lsGet("ablage.sort") || "name";
@@ -378,7 +482,7 @@ function ortAusHash(){
 }
 function geheZu(pfad){ location.hash = pfad ? encodeURIComponent(pfad).replace(/%2F/g, "/") : ""; }
 
-function kopf(titelText, pfad, sucheText){
+function kopf(titelText, pfad, sucheText, mitMerk){
   const teile = [];
   if (pfad) {
     const segs = rel(pfad).split("/"); let acc = "";
@@ -388,9 +492,10 @@ function kopf(titelText, pfad, sucheText){
   }
   const zurueck = pfad || sucheText != null;
   return `<header>
-    <div class="top">
+    <div class="top${mitMerk ? " mitmerk" : ""}">
       ${zurueck ? `<button class="iconbtn" id="zurueck" aria-label="Zurück">‹ Zurück</button>` : ""}
       <h1>${esc(titelText)}</h1>
+      ${mitMerk ? merkHtml() : ""}
       <button class="iconbtn" id="neu" aria-label="Aktualisieren" title="Aktualisieren">↻</button>
     </div>
     ${teile.length ? `<div class="crumbs">${teile.join(" › ")}</div>` : ""}
@@ -400,7 +505,8 @@ function kopf(titelText, pfad, sucheText){
 function verdrahteKopf(pfad){
   const z = $("#zurueck");
   if (z) z.onclick = () => geheZu(pfad ? pfad.split("/").slice(0, -1).join("/") : "");
-  $("#neu").onclick = () => { cache.clear(); einstellungen = null; zeige(true); };
+  $("#neu").onclick = () => { cache.clear(); einstellungen = null; merkGeladen = false; zeige(true); };
+  verdrahteMerk();
   $("#suchform").onsubmit = ev => { ev.preventDefault(); const t = $("#suchfeld").value.trim();
     if (t) location.hash = "suche=" + encodeURIComponent(t); $("#suchfeld").blur(); };
 }
@@ -442,7 +548,7 @@ function sortiere(dateien){
                                 : dateien.slice().sort((a,b) => vergleich.compare(a.name, b.name));
 }
 function fuss(){
-  return `<div class="foot">Ablage Web ${VERSION}${DEMO ? " · Demo" : ""} · nur Ansicht${DEMO ? "" : ` · <button id="abmelden">Abmelden</button>`}</div>`;
+  return `<div class="foot">Ablage Web ${VERSION}${DEMO ? " · Demo" : ""} · Dokumente nur Ansicht${DEMO ? "" : ` · <button id="abmelden">Abmelden</button>`}</div>`;
 }
 function verdrahteInhalt(){
   app.querySelectorAll(".spine").forEach(el => { el.onclick = () => geheZu(el.dataset.pfad);
@@ -464,7 +570,7 @@ async function zeige(frisch){
   }
   if (!angemeldet()) {
     app.innerHTML = `<div class="login"><div class="logo">🗄️</div><h2>Ablage</h2>
-      <p>Die abgelegten Dokumente aus der Dropbox ansehen, durchsuchen und teilen. Die Seite kann nichts verändern oder löschen.</p>
+      <p>Die abgelegten Dokumente aus der Dropbox ansehen, durchsuchen und teilen. Die Seite verändert oder löscht keine Dokumente.</p>
       <button class="primary" id="login">Mit Dropbox anmelden</button>
       <p style="font-size:13px;margin-top:22px">Auf dem iPhone: zuerst in Safari über <b>Teilen › Zum Home-Bildschirm</b> ablegen, dann über das neue Symbol öffnen und dort anmelden. Die Anmeldung bleibt danach gespeichert.</p>
       <div id="loginfehler"></div></div>`;
@@ -472,8 +578,10 @@ async function zeige(frisch){
     return;
   }
   const ort = ortAusHash();
-  app.innerHTML = kopf(ort.suche != null ? "Suche" : "Ablage", ort.pfad, ort.suche) + `<main><div class="loading"><span class="spinner"></span> Lädt …</div></main>`;
+  const start = ort.suche == null && !ort.pfad;
+  app.innerHTML = kopf(ort.suche != null ? "Suche" : "Ablage", ort.pfad, ort.suche, start) + `<main><div class="loading"><span class="spinner"></span> Lädt …</div></main>`;
   verdrahteKopf(ort.pfad);
+  if (start) merkVonDropbox();
   try {
     await einstellungenLaden();
     if (nr !== zeigeNr) return;
@@ -606,6 +714,9 @@ function demoSuche(t){ const alle = []; Object.entries(DEMO_BAUM).forEach(([p, l
 
 /* ===================== Start ===================== */
 window.addEventListener("hashchange", () => zeige());
+document.addEventListener("visibilitychange", () => {   // 1.3: beim Zurückkehren zur App Merkdaten anderer Geräte holen
+  if (document.visibilityState !== "visible") return; merkGeladen = false;
+  if (document.getElementById("merk") && angemeldet()) merkVonDropbox(); });
 let breiteAlt = window.innerWidth;
 window.addEventListener("resize", () => { if (Math.abs(window.innerWidth - breiteAlt) > 40) { breiteAlt = window.innerWidth; if (!blatt) zeige(); } });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (!blatt) zeige(); });
