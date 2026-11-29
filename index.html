@@ -147,7 +147,7 @@ main{padding:10px 12px 40px}
 <script>
 "use strict";
 /* ===================== Einstellungen ===================== */
-const VERSION = "1.3";
+const VERSION = "1.3.1";
 // App-Key der Dropbox-App „Ablage“ (dropbox.com/developers → App → Settings → App key). Der Key ist nicht geheim.
 const APP_KEY = "mzxmygsbe6ixqm1";
 const SOFTWARE_DIR = "/090_software/software/Ablage-Automatik";
@@ -275,6 +275,7 @@ async function dbx(endpoint, body, inhalt, daten){
     if (r.status === 401) { lsSet(TOKEN_KEY, null); throw new AnmeldungNoetig(); }
     if (r.status === 429) throw new Error("Dropbox bremst gerade (zu viele Anfragen). Bitte kurz warten.");
     if (!r.ok) { const txt = await r.text().catch(()=> ""); let msg = txt;
+      if (/missing_scope|required scope/i.test(txt)) { const err = new Error("Der Dropbox-App fehlt das Recht dafür."); err.fehlendesRecht = true; throw err; }
       try { msg = JSON.parse(txt).error_summary || txt; } catch(e) {}
       const err = new Error(/not_found/.test(msg) ? "Nicht gefunden: " + (body.path || "") : ("Dropbox-Fehler " + r.status + ": " + msg));
       err.notFound = /not_found/.test(msg); throw err; }
@@ -477,7 +478,7 @@ function merkSpeichern(schonGelesen){
     } catch(e) {
       if (e instanceof AnmeldungNoetig) { merkHinweis = "Nur auf diesem Gerät gespeichert. Bitte neu bei Dropbox anmelden."; }
       else if (e.fehlendesRecht) merkHinweis = "Nur auf diesem Gerät gespeichert: Die Dropbox-App „Ablage“ darf noch nicht schreiben.";
-      else merkHinweis = "Nur auf diesem Gerät gespeichert (Dropbox nicht erreichbar).";
+      else merkHinweis = "Nur auf diesem Gerät gespeichert. " + (e.message || String(e)).slice(0, 160);
       console.warn("Merkdaten nicht gespeichert", e);
     }
     merkAnzeigen();
