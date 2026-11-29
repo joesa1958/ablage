@@ -54,13 +54,19 @@ header{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px 8p
 .mdatum.leer{color:var(--muted)}
 .mdatum:focus-within{border-color:var(--accent)}
 /* Das echte Datumsfeld liegt unsichtbar darüber: Tippen öffnet die Datumsauswahl des iPhones */
-.mdatum input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;border:0;padding:0;font-size:16px;-webkit-appearance:none;appearance:none;cursor:pointer}
-.heute{flex:0 0 auto;height:38px;border:1px solid var(--accent);border-radius:9px;background:transparent;color:var(--accent);
+.mdatum{cursor:pointer}
+.mdatum input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;border:0;padding:0;font-size:16px;-webkit-appearance:none;appearance:none;cursor:pointer;pointer-events:none}
+/* Erst nach dem ersten Tippen: „Heute“ erscheint, ein weiteres Tippen aufs Datum öffnet die Auswahl */
+.mfeld .heute{display:none}
+.mfeld.aktiv .heute{display:block}
+.mfeld.aktiv .mdatum{border-color:var(--accent)}
+.mfeld.aktiv .mdatum input{pointer-events:auto}
+.heute{flex:0 0 auto;animation:einblenden .15s ease-out;height:38px;border:1px solid var(--accent);border-radius:9px;background:transparent;color:var(--accent);
   font-size:14px;font-weight:600;padding:0 9px;cursor:pointer}
 .heute:active{background:var(--accent);color:#fff}
 .mhinweis{grid-column:1/3;font-size:11.5px;color:var(--muted);margin:-2px 2px 0}
 @media (min-width:720px){ .merk{order:0;flex:0 1 auto;width:auto;margin:0 4px;grid-template-columns:auto auto;gap:14px}
-  .mdatum{width:118px;flex:0 0 118px} }
+  .mdatum{width:118px;flex:0 0 118px} .mzeile{min-width:186px} }
 .search{display:flex;gap:6px}
 .search input{flex:1;min-width:0;border:1px solid var(--line);background:var(--panel);color:var(--text);
   border-radius:10px;padding:9px 12px;font-size:16px;outline:none;-webkit-appearance:none}
@@ -131,6 +137,7 @@ main{padding:10px 12px 40px}
 .actions .wide{grid-column:1/3}
 .spinner{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
   animation:spin .8s linear infinite;vertical-align:-2px}
+@keyframes einblenden{from{opacity:0;transform:scale(.9)}}
 @keyframes spin{to{transform:rotate(360deg)}}
 .loading{color:var(--muted);text-align:center;padding:30px}
 </style>
@@ -415,13 +422,21 @@ function merkAnzeigen(){
 }
 function verdrahteMerk(){
   if (!$("#merk")) return;
+  $("#merk").querySelectorAll(".mdatum").forEach(d => d.onclick = ev => {   // 1. Tippen: Feld aktivieren, „Heute“ zeigen
+    const f = d.closest(".mfeld"); if (f.classList.contains("aktiv")) return;
+    ev.preventDefault(); merkAktiv(f);
+  });
   $("#merk").querySelectorAll("input[type=date]").forEach(el => {
-    el.onchange = () => merkSetzen(el.dataset.k, el.value);
+    el.onchange = () => { merkSetzen(el.dataset.k, el.value); merkAktiv(null); };
     el.onclick = () => { try { if (el.showPicker) el.showPicker(); } catch(e) {} };   // Computer: Kalender auch ohne Klick aufs Symbol
   });
   merkAnzeigen();
-  $("#merk").querySelectorAll(".heute").forEach(b => b.onclick = () => merkSetzen(b.dataset.k, heuteIso()));
+  $("#merk").querySelectorAll(".heute").forEach(b => b.onclick = () => { merkSetzen(b.dataset.k, heuteIso()); merkAktiv(null); });
 }
+function merkAktiv(feld){
+  document.querySelectorAll(".mfeld").forEach(f => f.classList.toggle("aktiv", f === feld));
+}
+document.addEventListener("click", ev => { if (!ev.target.closest || !ev.target.closest(".mfeld.aktiv")) merkAktiv(null); }, true);
 function merkSetzen(k, datum){
   if (datum && !/^\d{4}-\d{2}-\d{2}$/.test(datum)) return;
   merk[k] = {datum: datum || "", geaendert: new Date().toISOString()};
