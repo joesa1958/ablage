@@ -45,9 +45,10 @@ header{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px 8p
 .crumbs a:active{color:var(--accent)}
 /* 1.3: Merkdaten (letzte Ablage mit Mail, letzter Eintrag Finanzblick) */
 .top.mitmerk{flex-wrap:wrap}
-.merk{order:3;flex:1 1 100%;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:2px 0 8px}
-.mfeld{min-width:0}
-.mlbl{display:block;font-size:11.5px;font-weight:600;color:var(--muted);margin:0 0 3px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.merk{order:3;flex:1 1 100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:2px 0 8px;align-items:end}
+.mfeld{min-width:0;position:relative}
+.mlbl{display:block;font-size:11.5px;font-weight:600;line-height:1.2;color:var(--muted);margin:0 0 3px 2px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .mzeile{display:flex;gap:4px}
 .mdatum{position:relative;flex:1;min-width:0;height:38px;border:1px solid var(--line);background:var(--panel);color:var(--text);
   border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:15.5px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
@@ -61,12 +62,13 @@ header{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px 8p
 .mfeld.aktiv .heute{display:block}
 .mfeld.aktiv .mdatum{border-color:var(--accent)}
 .mfeld.aktiv .mdatum input{pointer-events:auto}
-.heute{flex:0 0 auto;animation:einblenden .15s ease-out;height:38px;border:1px solid var(--accent);border-radius:9px;background:transparent;color:var(--accent);
-  font-size:14px;font-weight:600;padding:0 9px;cursor:pointer}
-.heute:active{background:var(--accent);color:#fff}
-.mhinweis{grid-column:1/3;font-size:11.5px;color:var(--muted);margin:-2px 2px 0}
-@media (min-width:720px){ .merk{order:0;flex:0 1 auto;width:auto;margin:0 4px;grid-template-columns:auto auto;gap:14px}
-  .mdatum{width:118px;flex:0 0 118px} .mzeile{min-width:186px} }
+/* „Heute“ schwebt nach dem ersten Tippen direkt unter dem Datum */
+.heute{position:absolute;top:calc(100% + 5px);left:0;right:0;z-index:6;animation:einblenden .15s ease-out;height:40px;border:0;border-radius:9px;
+  background:var(--accent);color:#fff;font-size:15px;font-weight:600;padding:0 9px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+.heute:active{filter:brightness(.9)}
+.mhinweis{grid-column:1/-1;font-size:11.5px;color:var(--muted);margin:-2px 2px 0}
+@media (min-width:720px){ .merk{order:0;flex:0 1 auto;width:auto;margin:0 4px;grid-template-columns:repeat(3,auto);gap:14px}
+  .mlbl{white-space:nowrap;display:block;text-overflow:ellipsis} .mdatum{width:130px;flex:0 0 130px} }
 .search{display:flex;gap:6px}
 .search input{flex:1;min-width:0;border:1px solid var(--line);background:var(--panel);color:var(--text);
   border-radius:10px;padding:9px 12px;font-size:16px;outline:none;-webkit-appearance:none}
@@ -147,7 +149,7 @@ main{padding:10px 12px 40px}
 <script>
 "use strict";
 /* ===================== Einstellungen ===================== */
-const VERSION = "1.3.1";
+const VERSION = "1.4";
 // App-Key der Dropbox-App „Ablage“ (dropbox.com/developers → App → Settings → App key). Der Key ist nicht geheim.
 const APP_KEY = "mzxmygsbe6ixqm1";
 const SOFTWARE_DIR = "/090_software/software/Ablage-Automatik";
@@ -399,7 +401,8 @@ function imRegal(pathLower){
 // Gespeichert sofort auf dem Gerät (localStorage) und in Ablage-Merkdaten.json im Dropbox-Softwareordner,
 // damit iPhone, iPad und Mac dieselben Daten sehen. Pro Feld gewinnt die zuletzt geänderte Angabe.
 const MERK_DATEI = SOFTWARE_DIR + "/Ablage-Merkdaten.json", MERK_KEY = "ablage.merkdaten";
-const MERK_FELDER = [["mail", "Letzte Ablage mit Mail"], ["finanzblick", "Letzter Eintrag Finanzblick"]];
+const MERK_FELDER = [["mail", "Letzte Ablage mit Mail"], ["finanzblick", "Letzter Eintrag Finanzblick"], ["amazon", "Letzte Amazon-Rechnungen"]];   // 1.4: Amazon
+let merkFremd = {};   // zuletzt gelesener Dateiinhalt: unbekannte Einträge (z. B. von neueren Versionen) bleiben erhalten
 let merk = (() => { try { return JSON.parse(lsGet(MERK_KEY) || "{}") || {}; } catch(e) { return {}; } })();
 let merkGeladen = false, merkHinweis = "";
 const merkGueltig = v => v && typeof v.datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.datum);
@@ -456,7 +459,7 @@ function merkZusammen(fremd){
   return neuer;   // true: hier gibt es Änderungen, die in der Dropbox noch fehlen
 }
 async function merkLesen(){
-  try { return JSON.parse(await (await dateiLaden(MERK_DATEI)).text()); }
+  try { const j = JSON.parse(await (await dateiLaden(MERK_DATEI)).text()); merkFremd = (j && typeof j === "object") ? j : {}; return merkFremd; }
   catch(e) { if (e.notFound) return {}; throw e; }
 }
 async function merkVonDropbox(){
@@ -471,8 +474,9 @@ function merkSpeichern(schonGelesen){
   merkSchreiben = merkSchreiben.then(async () => {
     try {
       if (!schonGelesen) merkZusammen(await merkLesen());   // Änderungen anderer Geräte nicht überschreiben
-      const inhalt = JSON.stringify({hinweis: "Von Ablage Web gepflegt: Datum der letzten Ablage mit Mail und des letzten Eintrags in Finanzblick.",
-        mail: merk.mail || null, finanzblick: merk.finanzblick || null}, null, 2);
+      const daten = Object.assign({}, merkFremd, {hinweis: "Von Ablage Web und Ablage.app gepflegt: Datum der letzten Ablage mit Mail, des letzten Eintrags in Finanzblick und der letzten Amazon-Rechnungen."});
+      MERK_FELDER.forEach(([k]) => { daten[k] = merk[k] || null; });
+      const inhalt = JSON.stringify(daten, null, 2);
       await dbx("files/upload", {path: MERK_DATEI, mode: "overwrite", mute: true}, true, new Blob([inhalt], {type: "application/octet-stream"}));
       merkHinweis = "";
     } catch(e) {
